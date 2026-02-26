@@ -1,0 +1,40 @@
+{
+  "id": "bm-redimensionnement-token",
+  "title": "bm-redimensionnement-token",
+  "description": "Module Foundry dedie au redimensionnement et cadrage des tokens.",
+  "version": "1.0.0",
+  "compatibility": {
+    "minimum": "13",
+    "verified": "13"
+  },
+  "authors": [
+    {
+      "name": "AbelGuillouet&Codex"
+    }
+  ],
+  "esmodules": [
+    "scripts/main.mjs"
+  ],
+  "styles": [
+    "styles/token-resize.css"
+  ],
+  "languages": [
+    {
+      "lang": "fr",
+      "name": "Francais",
+      "path": "lang/fr.json"
+    }
+  ],
+  "relationships": {
+    "systems": [
+      {
+        "id": "bloodman",
+        "type": "system",
+        "compatibility": {
+          "minimum": "0.13.0",
+          "verified": "0.13.0"
+        }
+      }
+    ]
+  }
+}
