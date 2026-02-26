@@ -27,6 +27,7 @@ const TOKEN_RESIZE_ACTOR_TYPES = new Set(["personnage", "personnage-non-joueur"]
 const DEFAULT_ACTOR_ICON_SRC = "icons/svg/mystery-man.svg";
 const TOKEN_RESIZE_APPLY_WITH_PORTRAIT_FALLBACK = Object.freeze({ allowPortraitFallback: true });
 const DISPLAYABLE_IMAGE_CACHE = new Map();
+const TOKEN_RESIZE_PERSIST_IN_FLIGHT = new Map();
 function t(key, fallback, data = null) {
   const localized = data
     ? game?.i18n?.format?.(key, data)
@@ -435,6 +436,42 @@ async function ensureDirectoryPath(filePickerClass, source, directory) {
       if (!alreadyExists) throw error;
     }
   }
+}
+
+function buildTokenResizePersistLockKey(actor, state, options = {}, format = {}) {
+  const output = buildTokenResizeExportPath(actor, state, options, format);
+  if (!output?.directory || !output?.filename) return "";
+  const source = stripPathQueryAndHash(state?.src || "");
+  return JSON.stringify({
+    path: `${output.directory}/${output.filename}`,
+    source,
+    scaleX: Number(state?.scaleX ?? 1),
+    scaleY: Number(state?.scaleY ?? 1),
+    offsetX: Number(state?.offsetX ?? 0),
+    offsetY: Number(state?.offsetY ?? 0),
+    fit: String(state?.fit || TOKEN_TEXTURE_FIT),
+    storageKey: String(state?.storageKey || options?.storageKey || ""),
+    ext: String(format?.extension || "png").toLowerCase()
+  });
+}
+
+async function persistTokenTextureDataUrlDedup(dataUrl, actor, state, options = {}, format = {}) {
+  const lockKey = buildTokenResizePersistLockKey(actor, state, options, format);
+  if (!lockKey) {
+    return persistTokenTextureDataUrl(dataUrl, actor, state, options, format);
+  }
+  const existing = TOKEN_RESIZE_PERSIST_IN_FLIGHT.get(lockKey);
+  if (existing) return existing;
+
+  let tracked = null;
+  tracked = Promise.resolve(persistTokenTextureDataUrl(dataUrl, actor, state, options, format))
+    .finally(() => {
+      if (TOKEN_RESIZE_PERSIST_IN_FLIGHT.get(lockKey) === tracked) {
+        TOKEN_RESIZE_PERSIST_IN_FLIGHT.delete(lockKey);
+      }
+    });
+  TOKEN_RESIZE_PERSIST_IN_FLIGHT.set(lockKey, tracked);
+  return tracked;
 }
 
 async function persistTokenTextureDataUrl(dataUrl, actor, state, options = {}, format = {}) {
@@ -872,7 +909,7 @@ async function saveActorTokenTextureState(actor, state, options = {}) {
       outputMime: outputFormat.mimeType,
       outputQuality: outputFormat.quality
     });
-    let tokenPath = await persistTokenTextureDataUrl(
+    let tokenPath = await persistTokenTextureDataUrlDedup(
       tokenTextureData,
       actorUpdateTarget || actor,
       normalizedState,
@@ -1029,6 +1066,10 @@ function openTokenResizeModal(actor, options = {}) {
   document.body.appendChild(overlay);
 
   const onClose = () => {
+    if (previewFrameId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(previewFrameId);
+      previewFrameId = null;
+    }
     document.removeEventListener("keydown", onKeyDown);
     clearTokenResizeOverlay();
   };
@@ -1044,10 +1085,26 @@ function openTokenResizeModal(actor, options = {}) {
     button.addEventListener("click", onClose);
   });
 
-  const refreshPreview = (syncInputs = false) => {
+  let previewFrameId = null;
+  let previewSyncInputsPending = false;
+  let saveInFlight = false;
+  const runPreviewRefresh = (syncInputs = false) => {
     updateTokenResizePreview(overlay, state, { syncInputs });
   };
-  refreshPreview(true);
+  const schedulePreviewRefresh = (syncInputs = false) => {
+    previewSyncInputsPending = previewSyncInputsPending || Boolean(syncInputs);
+    if (previewFrameId !== null) return;
+    const scheduleFrame = (typeof requestAnimationFrame === "function")
+      ? requestAnimationFrame
+      : (callback => window.setTimeout(callback, 16));
+    previewFrameId = scheduleFrame(() => {
+      previewFrameId = null;
+      const shouldSyncInputs = previewSyncInputsPending;
+      previewSyncInputsPending = false;
+      runPreviewRefresh(shouldSyncInputs);
+    });
+  };
+  runPreviewRefresh(true);
 
   const bindFieldInputs = (field, normalize, onUpdate = null) => {
     const controls = overlay.querySelectorAll(`[data-field="${field}"]`);
@@ -1056,13 +1113,13 @@ function openTokenResizeModal(actor, options = {}) {
         const value = normalize(control.value, state[field]);
         if (typeof onUpdate === "function") onUpdate(value);
         else state[field] = value;
-        refreshPreview(true);
+        schedulePreviewRefresh(true);
       });
       control.addEventListener("change", () => {
         const value = normalize(control.value, state[field]);
         if (typeof onUpdate === "function") onUpdate(value);
         else state[field] = value;
-        refreshPreview(true);
+        schedulePreviewRefresh(true);
       });
     });
   };
@@ -1083,7 +1140,7 @@ function openTokenResizeModal(actor, options = {}) {
     state.lockScale = Boolean(lockScaleInput.checked);
     if (!state.lockScale) return;
     state.scaleY = state.scaleX;
-    refreshPreview(true);
+    schedulePreviewRefresh(true);
   });
 
   const previewMask = overlay.querySelector(".bjd-token-resize-preview-mask");
@@ -1110,7 +1167,7 @@ function openTokenResizeModal(actor, options = {}) {
     const deltaY = ((ev.clientY - dragState.startY) / rect.height) * 2;
     state.offsetX = normalizeTokenOffset(dragState.baseOffsetX + deltaX, state.offsetX);
     state.offsetY = normalizeTokenOffset(dragState.baseOffsetY + deltaY, state.offsetY);
-    refreshPreview(true);
+    schedulePreviewRefresh(true);
   });
   const stopDragging = ev => {
     if (!dragState || dragState.pointerId !== ev.pointerId) return;
@@ -1129,16 +1186,22 @@ function openTokenResizeModal(actor, options = {}) {
     state.scaleY = 1;
     state.offsetX = 0;
     state.offsetY = 0;
-    refreshPreview(true);
+    schedulePreviewRefresh(true);
   });
 
   const saveButton = overlay.querySelector("[data-action='save']");
   saveButton?.addEventListener("click", async () => {
+    if (saveInFlight) return;
+    saveInFlight = true;
     saveButton.disabled = true;
-    const saved = await saveActorTokenTextureState(actor, state, options);
-    saveButton.disabled = false;
-    if (!saved) return;
-    onClose();
+    try {
+      const saved = await saveActorTokenTextureState(actor, state, options);
+      if (!saved) return;
+      onClose();
+    } finally {
+      saveInFlight = false;
+      if (saveButton?.isConnected) saveButton.disabled = false;
+    }
   });
 }
 
@@ -1321,7 +1384,7 @@ async function applyStoredTokenResizeToTokenDocument(tokenDoc, options = {}) {
       outputMime: outputFormat.mimeType,
       outputQuality: outputFormat.quality
     });
-    tokenPath = await persistTokenTextureDataUrl(
+    tokenPath = await persistTokenTextureDataUrlDedup(
       tokenTextureData,
       actorUpdateTarget || actor,
       desiredState,
