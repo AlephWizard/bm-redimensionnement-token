@@ -12,10 +12,21 @@ const TOKEN_OFFSET_MAX = 2;
 const TOKEN_TEXTURE_FIT = "contain";
 const TOKEN_MASK_INSET_RATIO = 0.04;
 const TOKEN_RESIZE_LEGACY_EXPORT_ROOT = "modules/bloodman-modules-essentiels/images/token-resize";
-const TOKEN_RESIZE_EXPORT_ROOT = `modules/${MODULE_ID}`;
+const TOKEN_RESIZE_PREVIOUS_EXPORT_ROOT = `modules/${MODULE_ID}`;
+const TOKEN_RESIZE_EXPORT_ROOT = "modules/bm-redimensionnement-token-resize";
+const TOKEN_RESIZE_MIGRATION_EXPORT_ROOTS = Object.freeze(
+  [TOKEN_RESIZE_LEGACY_EXPORT_ROOT, TOKEN_RESIZE_PREVIOUS_EXPORT_ROOT]
+    .filter((value, index, array) => (
+      array.findIndex(candidate => candidate.toLowerCase() === value.toLowerCase()) === index
+    ))
+);
+const IMAGE_DISPLAY_RETRY_DELAYS = Object.freeze([0, 120, 260]);
+const IMAGE_DISPLAY_CACHE_TTL_MS = 5 * 60 * 1000;
+const IMAGE_DISPLAY_CACHE_MAX = 512;
 const TOKEN_RESIZE_ACTOR_TYPES = new Set(["personnage", "personnage-non-joueur"]);
 const DEFAULT_ACTOR_ICON_SRC = "icons/svg/mystery-man.svg";
 const TOKEN_RESIZE_APPLY_WITH_PORTRAIT_FALLBACK = Object.freeze({ allowPortraitFallback: true });
+const DISPLAYABLE_IMAGE_CACHE = new Map();
 function t(key, fallback, data = null) {
   const localized = data
     ? game?.i18n?.format?.(key, data)
@@ -77,11 +88,14 @@ function remapLegacyTokenResizePath(path) {
   const match = normalized.match(/^([^?#]*)(.*)$/);
   const pathPart = String(match?.[1] || "");
   const suffixPart = String(match?.[2] || "");
-  const legacyLower = TOKEN_RESIZE_LEGACY_EXPORT_ROOT.toLowerCase();
   const pathLower = pathPart.toLowerCase();
-  if (pathLower === legacyLower) return `${TOKEN_RESIZE_EXPORT_ROOT}${suffixPart}`;
-  if (pathLower.startsWith(`${legacyLower}/`)) {
-    return `${TOKEN_RESIZE_EXPORT_ROOT}${pathPart.slice(TOKEN_RESIZE_LEGACY_EXPORT_ROOT.length)}${suffixPart}`;
+
+  for (const legacyRoot of TOKEN_RESIZE_MIGRATION_EXPORT_ROOTS) {
+    const legacyLower = legacyRoot.toLowerCase();
+    if (pathLower === legacyLower) return `${TOKEN_RESIZE_EXPORT_ROOT}${suffixPart}`;
+    if (pathLower.startsWith(`${legacyLower}/`)) {
+      return `${TOKEN_RESIZE_EXPORT_ROOT}${pathPart.slice(legacyRoot.length)}${suffixPart}`;
+    }
   }
   return normalized;
 }
@@ -112,6 +126,75 @@ function appendCacheBuster(path) {
   if (cleanPath.startsWith("data:")) return cleanPath;
   const sep = cleanPath.includes("?") ? "&" : "?";
   return `${cleanPath}${sep}v=${Date.now()}`;
+}
+
+async function canDisplayImageSource(src) {
+  const candidate = String(src || "").trim();
+  if (!candidate) return false;
+  return new Promise(resolve => {
+    const img = new Image();
+    const done = ok => {
+      img.onload = null;
+      img.onerror = null;
+      resolve(ok);
+    };
+    img.onload = () => done(true);
+    img.onerror = () => done(false);
+    img.src = candidate;
+  });
+}
+
+function pruneDisplayableImageCache(now = Date.now()) {
+  for (const [src, timestamp] of DISPLAYABLE_IMAGE_CACHE.entries()) {
+    if (!Number.isFinite(timestamp) || (now - timestamp) > IMAGE_DISPLAY_CACHE_TTL_MS) {
+      DISPLAYABLE_IMAGE_CACHE.delete(src);
+    }
+  }
+  if (DISPLAYABLE_IMAGE_CACHE.size <= IMAGE_DISPLAY_CACHE_MAX) return;
+  const overflow = DISPLAYABLE_IMAGE_CACHE.size - IMAGE_DISPLAY_CACHE_MAX;
+  const oldest = Array.from(DISPLAYABLE_IMAGE_CACHE.entries())
+    .sort((a, b) => a[1] - b[1])
+    .slice(0, overflow);
+  for (const [src] of oldest) DISPLAYABLE_IMAGE_CACHE.delete(src);
+}
+
+function rememberDisplayableImageSource(src) {
+  const candidate = String(src || "").trim();
+  if (!candidate) return;
+  DISPLAYABLE_IMAGE_CACHE.set(candidate, Date.now());
+  if (DISPLAYABLE_IMAGE_CACHE.size > IMAGE_DISPLAY_CACHE_MAX) pruneDisplayableImageCache();
+}
+
+function isDisplayableImageSourceCached(src) {
+  const candidate = String(src || "").trim();
+  if (!candidate) return false;
+  pruneDisplayableImageCache();
+  const timestamp = DISPLAYABLE_IMAGE_CACHE.get(candidate);
+  if (!Number.isFinite(timestamp)) return false;
+  if ((Date.now() - timestamp) > IMAGE_DISPLAY_CACHE_TTL_MS) {
+    DISPLAYABLE_IMAGE_CACHE.delete(candidate);
+    return false;
+  }
+  return true;
+}
+
+function waitMs(delayMs) {
+  const timeout = Math.max(0, Math.floor(Number(delayMs) || 0));
+  return new Promise(resolve => setTimeout(resolve, timeout));
+}
+
+async function canDisplayImageSourceWithRetry(src, retryDelays = IMAGE_DISPLAY_RETRY_DELAYS) {
+  const candidate = String(src || "").trim();
+  if (!candidate) return false;
+  if (isDisplayableImageSourceCached(candidate)) return true;
+  for (const delay of retryDelays) {
+    if (delay > 0) await waitMs(delay);
+    if (await canDisplayImageSource(candidate)) {
+      rememberDisplayableImageSource(candidate);
+      return true;
+    }
+  }
+  return false;
 }
 
 async function runMutedNotifications(task) {
