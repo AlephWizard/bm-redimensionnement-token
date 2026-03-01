@@ -65,6 +65,78 @@ function normalizeTokenOffset(value, fallback = 0) {
   return clampNumber(numeric, TOKEN_OFFSET_MIN, TOKEN_OFFSET_MAX);
 }
 
+function pickFirstPositiveNumber(...values) {
+  for (const value of values) {
+    const numeric = Number(value);
+    if (Number.isFinite(numeric) && numeric > 0) return numeric;
+  }
+  return NaN;
+}
+
+function resolveGridPixelAspectRatio(options = {}) {
+  const contextToken = resolveTokenDocumentLike(
+    options?.tokenDoc
+    || options?.token
+    || options?.app?.token
+    || null
+  );
+  const scene = options?.scene || contextToken?.parent || canvas?.scene || null;
+  const sceneGrid = (scene?.grid && typeof scene.grid === "object") ? scene.grid : {};
+  const canvasGrid = canvas?.grid || null;
+  const gridObject = canvasGrid?.grid || canvasGrid || null;
+
+  const gridWidth = pickFirstPositiveNumber(
+    options?.gridWidth,
+    options?.gridPixelWidth,
+    sceneGrid?.sizeX,
+    sceneGrid?.width,
+    sceneGrid?.w,
+    gridObject?.sizeX,
+    gridObject?.width,
+    gridObject?.w,
+    canvasGrid?.sizeX,
+    canvasGrid?.width,
+    canvasGrid?.w
+  );
+  const gridHeight = pickFirstPositiveNumber(
+    options?.gridHeight,
+    options?.gridPixelHeight,
+    sceneGrid?.sizeY,
+    sceneGrid?.height,
+    sceneGrid?.h,
+    gridObject?.sizeY,
+    gridObject?.height,
+    gridObject?.h,
+    canvasGrid?.sizeY,
+    canvasGrid?.height,
+    canvasGrid?.h
+  );
+
+  if (!(Number.isFinite(gridWidth) && Number.isFinite(gridHeight) && gridWidth > 0 && gridHeight > 0)) {
+    return 1;
+  }
+  return clampNumber(gridWidth / gridHeight, 0.2, 5);
+}
+
+function buildGridCompensatedPresentationState(options = {}) {
+  const aspect = resolveGridPixelAspectRatio(options);
+  let scaleX = 1;
+  let scaleY = 1;
+
+  if (Number.isFinite(aspect) && aspect > 0) {
+    if (aspect < 0.999) scaleY = aspect;
+    else if (aspect > 1.001) scaleX = 1 / aspect;
+  }
+
+  return {
+    scaleX: normalizeTokenScale(scaleX, 1),
+    scaleY: normalizeTokenScale(scaleY, 1),
+    offsetX: 0,
+    offsetY: 0,
+    fit: TOKEN_TEXTURE_FIT
+  };
+}
+
 function getFilePickerImplementation() {
   const namespaced = foundry?.applications?.apps?.FilePicker?.implementation;
   if (typeof namespaced === "function") return namespaced;
@@ -965,7 +1037,13 @@ async function saveActorTokenTextureState(actor, state, options = {}) {
     }
 
     for (const tokenDoc of tokensToUpdate.values()) {
-      const tokenUpdateData = buildTokenTextureUpdateData(tokenDisplaySrc, TOKEN_TEXTURE_FIT, flagState);
+      const defaultPresentation = buildGridCompensatedPresentationState({ ...options, tokenDoc });
+      const tokenUpdateData = buildTokenTextureUpdateData(
+        tokenDisplaySrc,
+        TOKEN_TEXTURE_FIT,
+        flagState,
+        defaultPresentation
+      );
       if (!tokenUpdateData) continue;
       await tokenDoc.update(
         tokenUpdateData,
@@ -1345,7 +1423,8 @@ async function applyStoredTokenResizeToTokenDocument(tokenDoc, options = {}) {
     const fallbackUpdate = buildTokenTextureUpdateData(
       appendCacheBuster(fallbackPortraitSrc) || fallbackPortraitSrc,
       TOKEN_TEXTURE_FIT,
-      null
+      null,
+      buildGridCompensatedPresentationState({ ...options, tokenDoc: tokenDocument })
     );
     if (!fallbackUpdate) return false;
     const updatedFallbackDoc = await tokenDocument.update(
@@ -1445,13 +1524,14 @@ async function applyStoredTokenResizeToTokenDocument(tokenDoc, options = {}) {
 
   const epsilon = 0.0001;
   const preserveCurrentPresentation = hasCustomTokenTexturePresentation(current, epsilon);
-  const desiredScaleX = preserveCurrentPresentation ? normalizeTokenScale(current.scaleX, 1) : 1;
-  const desiredScaleY = preserveCurrentPresentation ? normalizeTokenScale(current.scaleY, 1) : 1;
-  const desiredOffsetX = preserveCurrentPresentation ? normalizeTokenOffset(current.offsetX, 0) : 0;
-  const desiredOffsetY = preserveCurrentPresentation ? normalizeTokenOffset(current.offsetY, 0) : 0;
+  const defaultPresentation = buildGridCompensatedPresentationState({ ...options, tokenDoc: tokenDocument });
+  const desiredScaleX = preserveCurrentPresentation ? normalizeTokenScale(current.scaleX, 1) : defaultPresentation.scaleX;
+  const desiredScaleY = preserveCurrentPresentation ? normalizeTokenScale(current.scaleY, 1) : defaultPresentation.scaleY;
+  const desiredOffsetX = preserveCurrentPresentation ? normalizeTokenOffset(current.offsetX, 0) : defaultPresentation.offsetX;
+  const desiredOffsetY = preserveCurrentPresentation ? normalizeTokenOffset(current.offsetY, 0) : defaultPresentation.offsetY;
   const desiredFit = preserveCurrentPresentation
     ? (String(current.fit || TOKEN_TEXTURE_FIT).trim() || TOKEN_TEXTURE_FIT)
-    : TOKEN_TEXTURE_FIT;
+    : (String(defaultPresentation.fit || TOKEN_TEXTURE_FIT).trim() || TOKEN_TEXTURE_FIT);
   const needsUpdate = current.srcBase !== desiredSrcBase
     || Math.abs(current.scaleX - desiredScaleX) > epsilon
     || Math.abs(current.scaleY - desiredScaleY) > epsilon
@@ -1474,7 +1554,7 @@ async function applyStoredTokenResizeToTokenDocument(tokenDoc, options = {}) {
   const desiredSrcLooksImage = isImageFilePathLike(desiredSrcBase) || desiredSrcBase.startsWith("data:image/");
   if (!desiredSrcLooksImage) return false;
   const updateSrc = appendCacheBuster(desiredSrcBase) || desiredSrcBase;
-  const presentationState = preserveCurrentPresentation ? current : null;
+  const presentationState = preserveCurrentPresentation ? current : defaultPresentation;
   const updateData = buildTokenTextureUpdateData(updateSrc, desiredFit, nextFlagState, presentationState);
   if (!updateData) return false;
 
@@ -1573,11 +1653,12 @@ Hooks.on("preCreateToken", (tokenDoc, _data, options, userId) => {
   const targetFit = preserveCurrentPresentation
     ? (String(current.fit || TOKEN_TEXTURE_FIT).trim() || TOKEN_TEXTURE_FIT)
     : TOKEN_TEXTURE_FIT;
+  const defaultPresentation = buildGridCompensatedPresentationState({ tokenDoc: tokenDocument });
   const updateData = buildTokenTextureUpdateData(
     desiredDisplaySrc,
     targetFit,
     preFlagState,
-    preserveCurrentPresentation ? current : null
+    preserveCurrentPresentation ? current : defaultPresentation
   );
   if (!updateData) return;
   if (typeof tokenDocument?.updateSource === "function") tokenDocument.updateSource(updateData);
