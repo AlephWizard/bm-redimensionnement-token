@@ -1349,6 +1349,25 @@ function refreshTokenResizeDisplays(actor) {
   actor?.sheet?.render?.(false);
 }
 
+async function runTokenResizeTaskPool(items, worker, concurrency = 4) {
+  const queue = Array.isArray(items) ? items : [];
+  if (!queue.length || typeof worker !== "function") return;
+
+  const limit = Math.max(1, Math.floor(Number(concurrency) || 1));
+  let index = 0;
+  const runNext = async () => {
+    while (index < queue.length) {
+      const currentIndex = index;
+      index += 1;
+      await worker(queue[currentIndex], currentIndex);
+    }
+  };
+
+  const runnerCount = Math.min(limit, queue.length);
+  const runners = Array.from({ length: runnerCount }, () => runNext());
+  await Promise.all(runners);
+}
+
 function getSceneTokenDocuments(scene) {
   const collection = scene?.tokens;
   if (!collection) return [];
@@ -1605,13 +1624,14 @@ Hooks.on("renderActorSheet", (app, html) => {
 Hooks.on("canvasReady", async () => {
   if (!isTokenResizeEnabled()) return;
   if (!game.user?.isGM) return;
-  for (const token of canvas?.tokens?.placeables || []) {
+  const tokens = canvas?.tokens?.placeables || [];
+  await runTokenResizeTaskPool(tokens, async token => {
     try {
       await applyStoredTokenResizeToTokenDocument(token?.document || token, TOKEN_RESIZE_APPLY_WITH_PORTRAIT_FALLBACK);
     } catch (error) {
       console.warn(`[${MODULE_ID}] failed to apply stored token resize on canvasReady`, error);
     }
-  }
+  }, 4);
 });
 
 Hooks.on("preCreateToken", (tokenDoc, _data, options, userId) => {
