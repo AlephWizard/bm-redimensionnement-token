@@ -313,7 +313,7 @@ async function deleteDataPath(path, options = {}) {
   if (!target) return false;
   const recursive = options?.recursive === true;
   const filePickerClass = getFilePickerImplementation();
-  const legacyFilePickerClass = globalThis.FilePicker;
+  const legacyFilePickerClass = filePickerClass ? null : globalThis.FilePicker;
 
   const attempts = [];
   const pushDeleteAttempts = pickerClass => {
@@ -1286,8 +1286,8 @@ function openTokenResizeModal(actor, options = {}) {
 function bindTokenResizeToActorSheet(app, html) {
   const actor = app?.actor;
   if (!isTokenResizeActor(actor)) return;
-  const portraitImages = html?.find?.("img.portrait[data-edit='img']");
-  if (!portraitImages?.length) return;
+  const portraitImages = findActorSheetTokenResizePortraits(html);
+  if (!portraitImages.length) return;
   const contextToken = resolveTokenDocumentFromContext(actor, { app });
   const actorUuid = String(actor?.uuid || "").trim();
   const uuidMatch = actorUuid.match(/Scene\.([^.]+)\.Token\.([^.]+)/i);
@@ -1295,16 +1295,16 @@ function bindTokenResizeToActorSheet(app, html) {
   const contextSceneId = String(contextToken?.parent?.id || actor?.token?.parent?.id || actor?.parent?.parent?.id || uuidMatch?.[1] || "").trim();
   const contextActorId = String(contextToken?.actorId || actor?.token?.actorId || actor?.id || "").trim();
 
-  portraitImages.each((_index, element) => {
-    if (!element) return;
+  for (const element of portraitImages) {
+    if (!element) continue;
     const portraitHost = element.parentElement;
-    if (!portraitHost) return;
+    if (!portraitHost) continue;
     portraitHost.classList.add("bjd-token-resize-host");
     let openButton = portraitHost.querySelector(".bjd-token-resize-open");
 
     if (!isTokenResizeEnabled()) {
       openButton?.remove();
-      return;
+      continue;
     }
 
     if (!openButton) {
@@ -1333,7 +1333,37 @@ function bindTokenResizeToActorSheet(app, html) {
     };
     openButton.__bjdTokenResizeClickHandler = clickHandler;
     openButton.addEventListener("click", clickHandler);
-  });
+  }
+}
+
+function findActorSheetTokenResizePortraits(html) {
+  const selector = "img.portrait[data-edit='img']";
+  const ElementCtor = globalThis.Element;
+  const DocumentFragmentCtor = globalThis.DocumentFragment;
+  const isQueryableRoot = value => (
+    (ElementCtor && value instanceof ElementCtor)
+    || (DocumentFragmentCtor && value instanceof DocumentFragmentCtor)
+  );
+  const jqueryResult = html?.find?.(selector);
+  if (jqueryResult?.length) {
+    if (typeof jqueryResult.toArray === "function") return jqueryResult.toArray();
+    return Array.from(jqueryResult).filter(element => ElementCtor && element instanceof ElementCtor);
+  }
+
+  const candidates = [];
+  if (isQueryableRoot(html)) candidates.push(html);
+  if (isQueryableRoot(html?.[0])) candidates.push(html[0]);
+  if (isQueryableRoot(html?.element)) candidates.push(html.element);
+
+  const seen = new Set();
+  const portraits = [];
+  for (const root of candidates) {
+    if (!root || seen.has(root)) continue;
+    seen.add(root);
+    if (ElementCtor && root instanceof ElementCtor && root.matches(selector)) portraits.push(root);
+    portraits.push(...root.querySelectorAll(selector));
+  }
+  return portraits;
 }
 
 function refreshOpenActorSheetsForTokenResize() {
@@ -1619,6 +1649,10 @@ Hooks.once("init", () => {
 
 Hooks.on("renderActorSheet", (app, html) => {
   bindTokenResizeToActorSheet(app, html);
+});
+
+Hooks.on("renderApplicationV2", (app, element) => {
+  bindTokenResizeToActorSheet(app, element);
 });
 
 Hooks.on("canvasReady", async () => {

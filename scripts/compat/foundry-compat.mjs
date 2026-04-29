@@ -3,7 +3,8 @@ import {
   isV10Plus,
   isV11Plus,
   isV12Plus,
-  isV13Plus
+  isV13Plus,
+  isV14Plus
 } from "./version.mjs";
 
 function getFoundryUtils() {
@@ -15,7 +16,8 @@ export {
   isV10Plus,
   isV11Plus,
   isV12Plus,
-  isV13Plus
+  isV13Plus,
+  isV14Plus
 };
 
 export async function fromUuidCompat(uuid, relative = null) {
@@ -115,7 +117,7 @@ export function offSocketCompat(socketName, handler) {
 
 export async function enrichHtmlCompat(content, options = {}) {
   const htmlContent = String(content ?? "");
-  const editor = globalThis.TextEditor;
+  const editor = globalThis.foundry?.applications?.ux?.TextEditor?.implementation ?? globalThis.TextEditor;
   if (editor && typeof editor.enrichHTML === "function") {
     return editor.enrichHTML(htmlContent, options);
   }

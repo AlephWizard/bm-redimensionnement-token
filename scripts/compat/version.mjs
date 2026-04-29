@@ -44,3 +44,7 @@ export function isV12Plus() {
 export function isV13Plus() {
   return getFoundryGeneration() >= 13;
 }
+
+export function isV14Plus() {
+  return getFoundryGeneration() >= 14;
+}
