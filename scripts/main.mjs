@@ -201,6 +201,15 @@ function appendCacheBuster(path) {
   return `${cleanPath}${sep}v=${Date.now()}`;
 }
 
+async function resolveDisplayableCacheBustedSource(path, retryDelays = [0, 120]) {
+  const cleanPath = stripPathQueryAndHash(path);
+  if (!cleanPath) return "";
+  const cacheBusted = appendCacheBuster(cleanPath);
+  if (!cacheBusted || cacheBusted === cleanPath) return cleanPath;
+  if (await canDisplayImageSourceWithRetry(cacheBusted, retryDelays)) return cacheBusted;
+  return cleanPath;
+}
+
 async function canDisplayImageSource(src) {
   const candidate = String(src || "").trim();
   if (!candidate) return false;
@@ -745,7 +754,6 @@ function buildTokenTextureUpdateData(tokenSrc, fit = TOKEN_TEXTURE_FIT, flagStat
   const targetOffsetY = normalizeTokenOffset(presentationState?.offsetY, 0);
   const targetFit = String(presentationState?.fit || fallbackFit).trim() || fallbackFit;
   const updateData = {
-    img: source,
     "texture.src": source,
     "texture.scaleX": targetScaleX,
     "texture.scaleY": targetScaleY,
@@ -757,6 +765,21 @@ function buildTokenTextureUpdateData(tokenSrc, fit = TOKEN_TEXTURE_FIT, flagStat
     updateData[`flags.${MODULE_ID}.${TOKEN_RESIZE_STATE_FLAG}`] = flagState;
   }
   return updateData;
+}
+
+function refreshPlacedTokenAfterTextureUpdate(tokenDoc) {
+  const tokenObject = tokenDoc?.object || null;
+  if (!tokenObject || tokenObject.destroyed) return;
+  try {
+    tokenObject.renderFlags?.set?.({ redraw: true, refresh: true });
+  } catch (_error) {
+    // Best-effort visual refresh only.
+  }
+  try {
+    tokenObject.refresh?.();
+  } catch (_error) {
+    // Token document updates are still authoritative even if the canvas refresh fails.
+  }
 }
 
 function getStoredTokenResizeState(actor, options = {}) {
@@ -999,7 +1022,7 @@ async function saveActorTokenTextureState(actor, state, options = {}) {
     }
 
     const resolvedTokenPath = tokenPath || normalizedState.src;
-    const tokenDisplaySrc = appendCacheBuster(resolvedTokenPath) || resolvedTokenPath;
+    const tokenDisplaySrc = await resolveDisplayableCacheBustedSource(resolvedTokenPath) || resolvedTokenPath;
     const flagState = {
       src: normalizedState.src,
       tokenSrc: stripPathQueryAndHash(resolvedTokenPath),
@@ -1045,16 +1068,16 @@ async function saveActorTokenTextureState(actor, state, options = {}) {
         defaultPresentation
       );
       if (!tokenUpdateData) continue;
-      await tokenDoc.update(
+      const updatedTokenDoc = await tokenDoc.update(
         tokenUpdateData,
         { bloodmanSkipActorImageSync: true }
       ).catch(error => {
         console.warn(`[${MODULE_ID}] token resize update failed for scene token ${tokenDoc?.id || "unknown"}`, error);
         return null;
       });
+      if (updatedTokenDoc) refreshPlacedTokenAfterTextureUpdate(tokenDoc);
     }
 
-    if (canvas?.tokens?.draw) await canvas.tokens.draw().catch(() => null);
     refreshTokenResizeDisplays(actorUpdateTarget);
     return true;
   } catch (error) {
@@ -1470,7 +1493,7 @@ async function applyStoredTokenResizeToTokenDocument(tokenDoc, options = {}) {
     if (!needsFallbackUpdate) return false;
 
     const fallbackUpdate = buildTokenTextureUpdateData(
-      appendCacheBuster(fallbackPortraitSrc) || fallbackPortraitSrc,
+      await resolveDisplayableCacheBustedSource(fallbackPortraitSrc) || fallbackPortraitSrc,
       TOKEN_TEXTURE_FIT,
       null,
       buildGridCompensatedPresentationState({ ...options, tokenDoc: tokenDocument })
@@ -1480,6 +1503,7 @@ async function applyStoredTokenResizeToTokenDocument(tokenDoc, options = {}) {
       fallbackUpdate,
       { bloodmanSkipActorImageSync: true }
     ).catch(() => null);
+    if (updatedFallbackDoc) refreshPlacedTokenAfterTextureUpdate(tokenDocument);
     return Boolean(updatedFallbackDoc);
   }
 
@@ -1531,9 +1555,8 @@ async function applyStoredTokenResizeToTokenDocument(tokenDoc, options = {}) {
       tokenSrc: tokenPath || desiredState.src,
       tokenPath: tokenPath || ""
     };
-    const prototypeTextureUpdate = buildPrototypeTokenTextureUpdateData(
-      appendCacheBuster(nextState.tokenSrc) || nextState.tokenSrc
-    );
+    const nextTokenDisplaySrc = await resolveDisplayableCacheBustedSource(nextState.tokenSrc) || nextState.tokenSrc;
+    const prototypeTextureUpdate = buildPrototypeTokenTextureUpdateData(nextTokenDisplaySrc);
 
     const canUpdateActor = typeof actorUpdateTarget?.canUserModify === "function"
       ? actorUpdateTarget.canUserModify(game.user, "update")
@@ -1602,7 +1625,7 @@ async function applyStoredTokenResizeToTokenDocument(tokenDoc, options = {}) {
   };
   const desiredSrcLooksImage = isImageFilePathLike(desiredSrcBase) || desiredSrcBase.startsWith("data:image/");
   if (!desiredSrcLooksImage) return false;
-  const updateSrc = appendCacheBuster(desiredSrcBase) || desiredSrcBase;
+  const updateSrc = await resolveDisplayableCacheBustedSource(desiredSrcBase) || desiredSrcBase;
   const presentationState = preserveCurrentPresentation ? current : defaultPresentation;
   const updateData = buildTokenTextureUpdateData(updateSrc, desiredFit, nextFlagState, presentationState);
   if (!updateData) return false;
@@ -1613,6 +1636,7 @@ async function applyStoredTokenResizeToTokenDocument(tokenDoc, options = {}) {
       bloodmanSkipActorImageSync: true
     }
   ).catch(() => null);
+  if (updatedDoc) refreshPlacedTokenAfterTextureUpdate(tokenDocument);
   return Boolean(updatedDoc);
 }
 
@@ -1693,7 +1717,7 @@ Hooks.on("preCreateToken", (tokenDoc, _data, options, userId) => {
   const isDesiredImage = isImageFilePathLike(desiredBaseSrc) || desiredBaseSrc.startsWith("data:image/");
   if (!isDesiredImage) return;
 
-  const desiredDisplaySrc = appendCacheBuster(desiredBaseSrc) || desiredBaseSrc;
+  const desiredDisplaySrc = desiredBaseSrc;
   const preFlagState = actorHasStoredToken
     ? {
       ...sanitizeTokenResizeFlagState(actorFlag, {
