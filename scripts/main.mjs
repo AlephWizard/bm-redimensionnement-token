@@ -1217,6 +1217,8 @@ function openTokenResizeModal(actor, options = {}) {
 function bindTokenResizeToActorSheet(app, html) {
   const actor = app?.actor;
   if (!isTokenResizeActor(actor)) return;
+  // The "Token" button is for the GM and the assistants only, never for the players.
+  if (!game.user?.isGM) return;
   const portraitImages = findActorSheetTokenResizePortraits(html);
   if (!portraitImages.length) return;
   const contextToken = resolveTokenDocumentFromContext(actor, { app });
