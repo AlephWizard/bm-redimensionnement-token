@@ -12,6 +12,8 @@ const TOKEN_MASK_INSET_RATIO = 0.04;
 const TOKEN_RESIZE_LEGACY_EXPORT_ROOT = "modules/bloodman-modules-essentiels/images/token-resize";
 const TOKEN_RESIZE_PREVIOUS_EXPORT_ROOT = `modules/${MODULE_ID}`;
 const TOKEN_RESIZE_EXPORT_ROOT = "modules/bm-redimensionnement-token-resize";
+// New token images live in the world folder, one file per actor named after its id.
+const TOKEN_RESIZE_WORLD_FOLDER = "jetons";
 const TOKEN_RESIZE_MIGRATION_EXPORT_ROOTS = Object.freeze(
   [TOKEN_RESIZE_LEGACY_EXPORT_ROOT, TOKEN_RESIZE_PREVIOUS_EXPORT_ROOT]
     .filter((value, index, array) => (
@@ -315,13 +317,6 @@ async function browseDataPath(path) {
   }
 }
 
-function buildTokenResizeActorDirectory(actor, state = {}, options = {}) {
-  const worldId = sanitizeFilenamePart(game.world?.id || "world", "world");
-  const storageKey = resolveTokenResizeStorageKey(actor, state, options);
-  if (!storageKey) return "";
-  return `${TOKEN_RESIZE_EXPORT_ROOT}/${worldId}/${storageKey}`;
-}
-
 async function dataUrlToBlob(dataUrl) {
   const raw = String(dataUrl || "").trim();
   if (!raw.startsWith("data:")) return null;
@@ -383,6 +378,11 @@ function resolveWorldActorStorageIdentity(actor, options = {}) {
 }
 
 function resolveTokenResizeStorageKey(actor, state = {}, options = {}) {
+  // The world actor's own id comes first: a duplicated actor carries the original's key in its
+  // copied flags and would otherwise overwrite the original's image.
+  const worldActor = resolveWorldActorStorageIdentity(actor, options);
+  if (worldActor?.id) return sanitizeFilenamePart(worldActor.id, "actor");
+
   const providedKey = String(
     state?.storageKey
     || options?.storageKey
@@ -390,29 +390,21 @@ function resolveTokenResizeStorageKey(actor, state = {}, options = {}) {
   ).trim();
   if (providedKey) return sanitizeFilenamePart(providedKey, "actor");
 
-  const worldActor = resolveWorldActorStorageIdentity(actor, options);
-  if (worldActor?.id) return sanitizeFilenamePart(worldActor.id, "actor");
-
   const explicitActorId = String(options?.actorId || "").trim();
   if (explicitActorId) return sanitizeFilenamePart(explicitActorId, "actor");
   return "";
 }
 
 function buildTokenResizeExportPath(actor, state, options = {}, format = {}) {
-  const worldId = sanitizeFilenamePart(game.world?.id || "world", "world");
+  // One image per actor, overwritten at each framing: worlds/<world>/jetons/<actor id>.png.
+  // A renamed or duplicated actor no longer leaves extra files behind, and the images follow the
+  // world in its backups.
+  const worldId = String(game.world?.id || "").trim();
   const storageKey = resolveTokenResizeStorageKey(actor, state, options);
-  if (!storageKey) return null;
-  const worldActor = resolveWorldActorStorageIdentity(actor, options);
-  const actorName = sanitizeFilenamePart(
-    worldActor?.name
-    || actor?.name
-    || actor?.prototypeToken?.name
-    || "token",
-    "token"
-  );
+  if (!worldId || !storageKey) return null;
   const extension = String(format?.extension || "png").trim().toLowerCase() || "png";
-  const directory = `${TOKEN_RESIZE_EXPORT_ROOT}/${worldId}/${storageKey}`;
-  const filename = `${actorName}.${extension}`;
+  const directory = `worlds/${worldId}/${TOKEN_RESIZE_WORLD_FOLDER}`;
+  const filename = `${storageKey}.${extension}`;
   return { directory, filename };
 }
 
@@ -1597,18 +1589,21 @@ function collectUsedTokenResizePaths() {
 }
 
 async function findOrphanTokenResizeImages() {
-  const worldRoot = `${TOKEN_RESIZE_EXPORT_ROOT}/${sanitizeFilenamePart(game.world?.id || "world", "world")}`;
+  const worldFolder = `worlds/${String(game.world?.id || "").trim()}/${TOKEN_RESIZE_WORLD_FOLDER}`;
+  const legacyRoot = `${TOKEN_RESIZE_EXPORT_ROOT}/${sanitizeFilenamePart(game.world?.id || "world", "world")}`;
   const used = collectUsedTokenResizePaths();
-  const root = await browseDataPath(worldRoot);
   const orphans = [];
-  for (const directory of root?.dirs || []) {
-    const listing = await browseDataPath(directory);
-    for (const file of listing?.files || []) {
+  const checkFiles = files => {
+    for (const file of files || []) {
       const key = toTokenResizePathKey(file);
       if (key && !used.has(key)) orphans.push(stripPathQueryAndHash(file));
     }
-  }
-  return { worldRoot, orphans };
+  };
+  checkFiles((await browseDataPath(worldFolder))?.files);
+  // Images made before the move to the world folder: one sub-folder per actor.
+  const legacy = await browseDataPath(legacyRoot);
+  for (const directory of legacy?.dirs || []) checkFiles((await browseDataPath(directory))?.files);
+  return { worldRoot: `${worldFolder} et ${legacyRoot}`, orphans };
 }
 
 async function showOrphanTokenResizeImages() {
