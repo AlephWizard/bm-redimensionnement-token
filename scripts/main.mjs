@@ -1,5 +1,3 @@
-import { dispatchManageFilesCompat } from "./compat/foundry-compat.mjs";
-
 const MODULE_ID = "bm-redimensionnement-token";
 const SETTING_ENABLE_TOKEN_RESIZE = "enableTokenResize";
 const TOKEN_RESIZE_OVERLAY_ID = "bjd-token-resize-overlay";
@@ -317,93 +315,11 @@ async function browseDataPath(path) {
   }
 }
 
-async function deleteDataPath(path, options = {}) {
-  const target = normalizeFoundryFilePath(path);
-  if (!target) return false;
-  const recursive = options?.recursive === true;
-  const filePickerClass = getFilePickerImplementation();
-  const legacyFilePickerClass = filePickerClass ? null : globalThis.FilePicker;
-
-  const attempts = [];
-  const pushDeleteAttempts = pickerClass => {
-    if (!pickerClass || typeof pickerClass.delete !== "function") return;
-    attempts.push(() => pickerClass.delete("data", target, { recursive, notify: false }));
-    attempts.push(() => pickerClass.delete("data", target, { recursive }));
-    attempts.push(() => pickerClass.delete("data", target));
-  };
-  pushDeleteAttempts(filePickerClass);
-  if (legacyFilePickerClass !== filePickerClass) pushDeleteAttempts(legacyFilePickerClass);
-
-  const socketPayloads = [
-    { action: "delete", storage: "data", target, recursive },
-    { action: "delete", storage: "data", path: target, recursive },
-    { action: "delete", source: "data", target, recursive },
-    { action: "delete", source: "data", path: target, recursive }
-  ];
-  for (const payload of socketPayloads) {
-    attempts.push(() => dispatchManageFilesCompat(payload));
-  }
-
-  for (const attempt of attempts) {
-    try {
-      const result = await runMutedNotifications(async () => Promise.resolve(attempt()));
-      if (result !== false) return true;
-    } catch (_error) {
-      // try next strategy
-    }
-  }
-  return false;
-}
-
 function buildTokenResizeActorDirectory(actor, state = {}, options = {}) {
   const worldId = sanitizeFilenamePart(game.world?.id || "world", "world");
   const storageKey = resolveTokenResizeStorageKey(actor, state, options);
   if (!storageKey) return "";
   return `${TOKEN_RESIZE_EXPORT_ROOT}/${worldId}/${storageKey}`;
-}
-
-async function deleteTokenResizeAssetsForActor(actor, options = {}) {
-  if (!actor) return false;
-  const actorId = String(options?.actorId || actor?.id || "").trim();
-  const actorStateRaw = actor?.getFlag?.(MODULE_ID, TOKEN_RESIZE_STATE_FLAG);
-  const actorState = (actorStateRaw && typeof actorStateRaw === "object") ? actorStateRaw : {};
-  if (!isTokenResizeActor(actor) && !actorState?.tokenSrc && !actorState?.tokenPath) return false;
-
-  const directory = buildTokenResizeActorDirectory(actor, actorState, { ...options, actorId });
-  if (!directory) return false;
-
-  const filePaths = new Set();
-  const browseResult = await browseDataPath(directory);
-  for (const filePath of browseResult?.files || []) {
-    const normalized = normalizeFoundryFilePath(filePath);
-    if (normalized) filePaths.add(normalized);
-  }
-
-  const flaggedPath = stripPathQueryAndHash(actorState?.tokenPath || actorState?.tokenSrc || "");
-  if (flaggedPath) filePaths.add(flaggedPath);
-
-  const expectedOutput = buildTokenResizeExportPath(
-    actor,
-    actorState,
-    { ...options, actorId, storageKey: actorState?.storageKey || "" },
-    inferTokenTextureOutputFormat(actorState?.src || actor?.img || "")
-  );
-  if (expectedOutput?.directory && expectedOutput?.filename) {
-    filePaths.add(normalizeFoundryFilePath(`${expectedOutput.directory}/${expectedOutput.filename}`));
-  }
-
-  let removedAny = false;
-  for (const filePath of filePaths) {
-    if (!filePath || !isImageFilePathLike(filePath)) continue;
-    if (!(filePath.startsWith(`${directory}/`) || filePath === normalizeFoundryFilePath(`${directory}/${expectedOutput?.filename || ""}`))) {
-      continue;
-    }
-    const removed = await deleteDataPath(filePath);
-    removedAny = removedAny || removed;
-  }
-
-  const removedDirectory = await deleteDataPath(directory, { recursive: true });
-  return Boolean(removedAny || removedDirectory);
 }
 
 async function dataUrlToBlob(dataUrl) {
@@ -1641,6 +1557,86 @@ async function applyStoredTokenResizeToTokenDocument(tokenDoc, options = {}) {
 }
 
 
+// Foundry cannot delete files from a module. This GM tool lists the token images that no actor,
+// prototype token or scene token of the world uses any more, so they can be removed by hand.
+function toTokenResizePathKey(value) {
+  let path = stripPathQueryAndHash(String(value || "")).trim().replace(/^\/+/, "");
+  try {
+    path = decodeURIComponent(path);
+  } catch (_error) {
+    // Keep the raw path.
+  }
+  return path.toLowerCase();
+}
+
+function collectUsedTokenResizePaths() {
+  const used = new Set();
+  const add = value => {
+    const key = toTokenResizePathKey(value);
+    if (key) used.add(key);
+  };
+  const addState = state => {
+    if (!state || typeof state !== "object") return;
+    add(state.tokenPath);
+    add(state.tokenSrc);
+    add(state.src);
+  };
+  for (const actor of game.actors || []) {
+    add(actor.img);
+    add(actor.prototypeToken?.texture?.src);
+    addState(actor.getFlag?.(MODULE_ID, TOKEN_RESIZE_STATE_FLAG));
+  }
+  for (const scene of game.scenes || []) {
+    for (const token of scene.tokens || []) {
+      add(token.texture?.src);
+      addState(token.getFlag?.(MODULE_ID, TOKEN_RESIZE_STATE_FLAG));
+      addState(token.actor?.getFlag?.(MODULE_ID, TOKEN_RESIZE_STATE_FLAG));
+    }
+  }
+  return used;
+}
+
+async function findOrphanTokenResizeImages() {
+  const worldRoot = `${TOKEN_RESIZE_EXPORT_ROOT}/${sanitizeFilenamePart(game.world?.id || "world", "world")}`;
+  const used = collectUsedTokenResizePaths();
+  const root = await browseDataPath(worldRoot);
+  const orphans = [];
+  for (const directory of root?.dirs || []) {
+    const listing = await browseDataPath(directory);
+    for (const file of listing?.files || []) {
+      const key = toTokenResizePathKey(file);
+      if (key && !used.has(key)) orphans.push(stripPathQueryAndHash(file));
+    }
+  }
+  return { worldRoot, orphans };
+}
+
+async function showOrphanTokenResizeImages() {
+  if (!game.user?.isGM) return;
+  ui.notifications?.info(t("BJD.TokenResize.OrphansSearching", "Recherche des images de jetons inutilisees..."));
+  const { worldRoot, orphans } = await findOrphanTokenResizeImages();
+  console.info(`[${MODULE_ID}] images de jetons inutilisees`, orphans);
+  const list = orphans.length
+    ? `<textarea readonly rows="14" style="width:100%;font-family:monospace;font-size:11px;">${escapeHtml(orphans.join(String.fromCharCode(10)))}</textarea>`
+    : "<p>Aucune image inutilisee.</p>";
+  const DialogV2 = foundry.applications.api.DialogV2;
+  await DialogV2.prompt({
+    window: { title: "Images de jetons inutilisees" },
+    position: { width: 640 },
+    content: `<p>${orphans.length} image(s) de <code>${escapeHtml(worldRoot)}</code> ne sont utilisees par aucun acteur ni jeton de ce monde.
+      Foundry ne permet pas a un module de supprimer des fichiers : supprime-les depuis l'explorateur de fichiers de ton ordinateur.
+      Les compendiums ne sont pas verifies.</p>${list}`,
+    ok: { label: "Fermer" }
+  });
+}
+
+class TokenResizeOrphansMenu extends foundry.applications.api.ApplicationV2 {
+  async render() {
+    await showOrphanTokenResizeImages();
+    return this;
+  }
+}
+
 function registerModuleSettings() {
   game.settings.register(MODULE_ID, SETTING_ENABLE_TOKEN_RESIZE, {
     name: t("BJD.Settings.TokenResize.Name", "Redimensionnement de token"),
@@ -1657,6 +1653,15 @@ function registerModuleSettings() {
       refreshOpenActorSheetsForTokenResize();
     }
   });
+
+  game.settings.registerMenu(MODULE_ID, "orphanImages", {
+    name: "Images de jetons inutilisees",
+    label: "Lister",
+    hint: "Liste les images de jetons que plus aucun acteur ni jeton de ce monde n'utilise, pour les supprimer a la main.",
+    icon: "fas fa-broom",
+    type: TokenResizeOrphansMenu,
+    restricted: true
+  });
 }
 
 Hooks.once("init", () => {
@@ -1664,7 +1669,9 @@ Hooks.once("init", () => {
 
   const api = {
     openTokenResizeModal,
-    applyStoredTokenResizeToTokenDocument
+    applyStoredTokenResizeToTokenDocument,
+    findOrphanTokenResizeImages,
+    showOrphanTokenResizeImages
   };
 
   const module = game.modules?.get?.(MODULE_ID);
@@ -1752,19 +1759,6 @@ Hooks.on("createToken", async (tokenDoc, _options, userId) => {
     await applyStoredTokenResizeToTokenDocument(tokenDoc, TOKEN_RESIZE_APPLY_WITH_PORTRAIT_FALLBACK);
   } catch (error) {
     console.warn(`[${MODULE_ID}] failed to apply stored token resize on createToken`, error);
-  }
-});
-
-Hooks.on("deleteActor", async (actor, _options, userId) => {
-  const currentUserId = String(game.user?.id || "").trim();
-  const deletingUserId = String(userId || "").trim();
-  if (!currentUserId || !deletingUserId || currentUserId !== deletingUserId) return;
-  if (!game.user?.isGM) return;
-
-  try {
-    await deleteTokenResizeAssetsForActor(actor, { actorId: actor?.id });
-  } catch (error) {
-    console.warn(`[${MODULE_ID}] failed to clean token resize files on actor deletion`, error);
   }
 });
 
