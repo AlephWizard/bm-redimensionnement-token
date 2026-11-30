@@ -2,7 +2,7 @@
   "id": "bm-redimensionnement-token",
   "title": "bm-redimensionnement-token",
   "description": "Module Foundry dedie au redimensionnement et cadrage des tokens.",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "compatibility": {
     "minimum": "14",
     "verified": "14.371"

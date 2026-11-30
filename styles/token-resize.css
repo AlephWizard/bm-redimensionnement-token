@@ -268,3 +268,111 @@
   }
 }
 
+
+/* ---------- Bloodman look (system design tokens), on top of the layout above ---------- */
+
+.bjd-token-resize-open {
+  border: 1px solid var(--bm-ds-border, #393d43);
+  background: var(--bm-ds-bg, #0e0f11);
+  font-family: var(--bm-ds-font, "Oswald", sans-serif);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.bjd-token-resize-open:hover {
+  border-color: var(--bm-ds-red-soft, #d24a42);
+  background: var(--bm-ds-field, #242527);
+}
+
+#bjd-token-resize-overlay .bjd-token-resize-dialog {
+  border: 1px solid #000;
+  border-radius: 14px;
+  background: var(--bm-ds-bg, #0e0f11);
+  color: var(--bm-ds-text, #ececec);
+  font-family: var(--bm-ds-font, "Oswald", sans-serif);
+}
+
+#bjd-token-resize-overlay .bjd-token-resize-header {
+  background: var(--bm-ds-bg-top, #101114);
+  border-bottom-color: var(--bm-ds-border, #393d43);
+}
+
+#bjd-token-resize-overlay .bjd-token-resize-title-wrap h2 {
+  border: 0;
+  font-family: var(--bm-ds-font, "Oswald", sans-serif);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #fff;
+}
+
+#bjd-token-resize-overlay .bjd-token-resize-title-wrap p,
+#bjd-token-resize-overlay .bjd-token-resize-help {
+  color: var(--bm-ds-muted, #a0a3a9);
+}
+
+#bjd-token-resize-overlay .bjd-token-resize-close {
+  border-color: transparent;
+  background: transparent;
+}
+
+#bjd-token-resize-overlay .bjd-token-resize-close:hover {
+  color: var(--bm-ds-red-soft, #d24a42);
+}
+
+#bjd-token-resize-overlay .bjd-token-resize-preview-mask {
+  border-color: var(--bm-ds-border, #393d43);
+  background: radial-gradient(circle at 50% 40%, #2a2d33, var(--bm-ds-panel, #101317) 72%);
+}
+
+#bjd-token-resize-overlay .bjd-token-resize-preview-ring {
+  border-color: rgba(210, 74, 66, 0.9);
+}
+
+#bjd-token-resize-overlay .bjd-token-resize-control span {
+  font-weight: 600;
+  text-transform: uppercase;
+  color: var(--bm-ds-label, #bfc5cc);
+}
+
+#bjd-token-resize-overlay .bjd-token-resize-control input[type="range"] {
+  accent-color: var(--bm-ds-red, #b32229);
+}
+
+#bjd-token-resize-overlay .bjd-token-resize-control input[type="number"] {
+  border: 1px solid transparent;
+  border-radius: var(--bm-ds-radius, 6px);
+  background: var(--bm-ds-field, #242527);
+  color: var(--bm-ds-text, #ececec);
+}
+
+#bjd-token-resize-overlay .bjd-token-resize-footer {
+  border-top-color: var(--bm-ds-border, #393d43);
+}
+
+#bjd-token-resize-overlay .bjd-btn {
+  border-color: var(--bm-ds-border, #393d43);
+  border-radius: var(--bm-ds-radius, 6px);
+  background: var(--bm-ds-field, #242527);
+  color: var(--bm-ds-text, #ececec);
+  font-family: var(--bm-ds-font, "Oswald", sans-serif);
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+#bjd-token-resize-overlay .bjd-btn:hover {
+  border-color: var(--bm-ds-red-soft, #d24a42);
+  background: var(--bm-ds-field, #242527);
+}
+
+#bjd-token-resize-overlay .bjd-btn-primary,
+#bjd-token-resize-overlay .bjd-btn-primary:hover {
+  border-color: var(--bm-ds-red, #b32229);
+  background: var(--bm-ds-red, #b32229);
+  color: #fff;
+}
+
+#bjd-token-resize-overlay .bjd-btn-primary:hover {
+  filter: brightness(1.15);
+}
